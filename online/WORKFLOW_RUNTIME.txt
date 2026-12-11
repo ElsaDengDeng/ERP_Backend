@@ -1,0 +1,53 @@
+帳票作成時のWorkflow登録
+
+入口
+  各帳票Serviceの @Transactional create() から、保存済み帳票IDで
+  WorkflowEngine.startWorkflow(businessType, saved.getId()) を呼ぶ。
+  見積依頼・製品発注書・加工指示の既存呼び出しはこの共通処理を利用する。
+
+Engineの動作
+  1. 業務種別ごとのSQL Serverトランザクションロックを取得する。
+  2. 有効な既存定義があれば、検証して再利用する。
+  3. 定義がなければ workflow/document-workflows.json から対象の設定を取得する。
+  4. 定義・全ノード・全遷移・Actionを同じトランザクションでINSERTする。
+  5. 初期ノードを取得して、その帳票専用のWorkflowInstanceをINSERTする。
+  6. Action経由の場合は既存Engineが親Workflowを更新し、履歴を保存する。
+  失敗時は業務帳票・Metadata・Instance・親工程更新がまとめてロールバックする。
+
+設定
+  src/main/resources/workflow/document-workflows.json
+  JavaのWORKFLOW_CODE定数ではなく、businessTypeごとにcode/version/nodes/transitionsを設定する。
+  SAMPLE_REQUEST → CREATE_PURCHASE_ORDER
+  PURCHASE_ORDER → APPROVE_ORDER → CREATE_PROCESSING_INSTRUCTION
+  PROCESSING_INSTRUCTION → CREATE_DELIVERY_SCHEDULE
+  DELIVERY_SCHEDULE → CREATE_PRODUCTION_REPORT
+  PRODUCTION_REPORT → COMPLETE
+  各帳票Workflowは次帳票の作成で終端に到達し、次帳票用の別Instanceへ進む。
+  全てのノードはautoAdvance=false。承認と加工指示作成は別API呼び出し。
+
+既存定義の扱い
+  有効な定義は設定ファイルで上書きしない。設定は定義がない場合の登録元。
+  同じコード・バージョンの無効な定義がある場合、勝手に再有効化せずエラーにする。
+  既存Instanceの定義・現在ノード・履歴は移行しない。
+
+未実装Handler
+  HandlerRegistryに存在しないHandlerの遷移とActionは、MetadataをINSERTするがActive=false。
+  現時点で以下の業務Handler/Serviceはこのリポジトリに存在しない。
+    CREATE_DELIVERY_SCHEDULE_FROM_INSTRUCTION
+    CREATE_PRODUCTION_REPORT_FROM_SCHEDULE
+    COMPLETE_PRODUCTION_REPORT
+  これらは業務データの保存処理を実装してから既存Metadataを有効化する必要がある。
+  既存定義の自動更新はしないため、Handlerを配置しただけではActive値は切り替わらない。
+  納品予定/生産報告Serviceを追加する場合も、保存後に同じstartWorkflow()を呼ぶ。
+
+DB互換性
+  Metadata INSERTはsys.columnsから旧・新列名を判定し、両方存在すれば同じ値を保存する。
+  WorkflowInstanceは現在の互換DBに合わせ、InstanceStatusとStatusを同時に更新する。
+  Entityが参照する列自体の存在は従来どおりHibernate validateで検証される。
+  JDBC Metadata登録はJPAと同じDataSource/トランザクションを使う。
+
+確認
+  WorkflowMetadataServiceTest: 6件
+  WorkflowEngineStartTest: 3件
+  CreateProcessingInstructionActionHandlerTest: 3件
+  合計12件成功。実SQL ServerでのINSERT/ロック/ロールバック検証とAPI実行は未実施。

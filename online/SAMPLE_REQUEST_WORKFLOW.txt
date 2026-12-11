@@ -1,0 +1,34 @@
+見積依頼書単位Workflowへの切り替え
+
+通常の動作
+・案件の見積依頼書作成入口はPROJECT Workflow / SAMPLE_REQUEST工程を使う。
+・POST /api/sample-requests は依頼書と明細を保存後、同じトランザクションで
+  SAMPLE_REQUEST / 保存した依頼書IDのWorkflowInstanceを作成する（既存処理を維持）。
+・依頼詳細と発注作成画面（登録直前の再確認も含む）は次のRuntimeを取得する。
+  GET /api/workflows/runtime?businessType=SAMPLE_REQUEST&businessId={依頼書ID}
+・初期工程REQUEST_CREATEDでCREATE_PURCHASE_ORDERを実行する。
+・POST /api/workflows/{依頼書のinstanceId}/actions/CREATE_PURCHASE_ORDER
+  payload.purchaseOrderRequest.sampleRequestIdも同じ依頼書IDにする。
+・発注作成後、依頼書Workflowは終端になり、発注書に別のPURCHASE_ORDER Instanceが作成される。
+・Runtime GETは参照専用。終了/取消状態と終端ノードではavailableTransitionsを空にする。
+
+既存データのInstance不足を補完する保守コマンド
+通常起動では実行されない。確認した見積依頼書IDだけを明示して実行する。
+事前に既存のDB接続設定を使用して最新ソースをパッケージ化する。
+  .\mvnw.cmd -DskipTests package
+実行例（25と26は対象の見積依頼書IDに置換する。案件IDではない）:
+  java -jar target/online-0.0.1-SNAPSHOT.jar --spring.main.web-application-type=none --erp.workflow.sample-request-recovery.ids=25,26
+
+・既存Instanceがある依頼書は変更しない。
+・取消済み、明細なし、発注作成済み、存在しないIDはエラーにして初期Instanceを作成しない。
+・各IDごとのトランザクション。途中で失敗した場合、それ以前に完了したIDは保持される。
+・既存の有効なWorkflow定義を優先する。JSON変更だけで既存定義を上書きしない。
+  不正な定義や無効な遷移の修復はこの補完処理の対象外。
+・同じ依頼書をロックして補完し、二重作成と発注作成との競合を抑止する。
+・実行後は補完用オプションを通常起動設定に残さない。
+
+検証範囲
+Backend: 保存後の帳票IDによる開始、開始失敗の伝播、Runtime遷移取得、
+終了/取消の遷移非表示、補完可否、既存Workflow Engine/Metadataを単体テスト。
+FrontEnd: 取得対象、工程判定、発注登録契約、登録直前の再確認、連打/再送防止をテスト。
+実DBの補完および画面からの登録は実施していない。

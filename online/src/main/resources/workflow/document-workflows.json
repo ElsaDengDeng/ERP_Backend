@@ -1,0 +1,87 @@
+[
+  {
+    "businessType": "SAMPLE_REQUEST",
+    "workflowCode": "SAMPLE_REQUEST_PROCESSING",
+    "name": "見積・サンプル依頼Workflow",
+    "version": 1,
+    "nodes": [
+      {"code":"REQUEST_CREATED","name":"見積・サンプル依頼作成済","initial":true,"terminal":false,"displayOrder":10},
+      {"code":"PURCHASE_ORDER_CREATED","name":"製品発注書作成済","initial":false,"terminal":true,"displayOrder":20}
+    ],
+    "transitions": [
+      {"code":"CREATE_PURCHASE_ORDER","name":"製品発注書作成","from":"REQUEST_CREATED","to":"PURCHASE_ORDER_CREATED","handlerKey":"CREATE_PURCHASE_ORDER_FROM_SAMPLE"}
+    ]
+  },
+  {
+    "businessType": "PURCHASE_ORDER",
+    "workflowCode": "PURCHASE_ORDER_PROCESSING",
+    "name": "製品発注Workflow",
+    "version": 1,
+    "nodes": [
+      {"code":"ORDER_CREATED","name":"発注作成済","initial":true,"terminal":false,"displayOrder":10},
+      {"code":"ORDER_APPROVED","name":"発注承認済","initial":false,"terminal":false,"displayOrder":20},
+      {"code":"PROCESSING_INSTRUCTION","name":"加工指示作成済","initial":false,"terminal":true,"displayOrder":30}
+    ],
+    "transitions": [
+      {"code":"APPROVE_ORDER","name":"発注承認","from":"ORDER_CREATED","to":"ORDER_APPROVED","handlerKey":"APPROVE_PURCHASE_ORDER"},
+      {"code":"CREATE_PROCESSING_INSTRUCTION","name":"加工指示作成","from":"ORDER_APPROVED","to":"PROCESSING_INSTRUCTION","handlerKey":"CREATE_PROCESSING_INSTRUCTION"}
+    ]
+  },
+  {
+    "businessType": "PROCESSING_INSTRUCTION",
+    "workflowCode": "PROCESSING_INSTRUCTION_PROCESSING",
+    "name": "加工指示Workflow",
+    "version": 1,
+    "nodes": [
+      {"code":"INSTRUCTION_CREATED","name":"加工指示作成済","initial":true,"terminal":false,"displayOrder":10},
+      {"code":"DELIVERY_SCHEDULE_CREATED","name":"製品納品予定作成済","initial":false,"terminal":true,"displayOrder":20}
+    ],
+    "transitions": [
+      {"code":"CREATE_DELIVERY_SCHEDULE","name":"製品納品予定作成","from":"INSTRUCTION_CREATED","to":"DELIVERY_SCHEDULE_CREATED","handlerKey":"CREATE_DELIVERY_SCHEDULE_FROM_INSTRUCTION"}
+    ]
+  },
+  {
+    "businessType": "DELIVERY_SCHEDULE",
+    "workflowCode": "DELIVERY_SCHEDULE_PROCESSING",
+    "name": "製品納品予定Workflow",
+    "version": 1,
+    "nodes": [
+      {"code":"SCHEDULE_CREATED","name":"製品納品予定作成済","initial":true,"terminal":false,"displayOrder":10},
+      {"code":"PRODUCTION_REPORT_CREATED","name":"生産報告作成済","initial":false,"terminal":true,"displayOrder":20}
+    ],
+    "transitions": [
+      {"code":"CREATE_PRODUCTION_REPORT","name":"生産報告作成","from":"SCHEDULE_CREATED","to":"PRODUCTION_REPORT_CREATED","handlerKey":"CREATE_PRODUCTION_REPORT_FROM_SCHEDULE"}
+    ]
+  },
+  {
+    "businessType": "PRODUCTION_REPORT",
+    "workflowCode": "PRODUCTION_REPORT_PROCESSING",
+    "name": "生産報告Workflow",
+    "version": 1,
+    "nodes": [
+      {"code":"REPORT_CREATED","name":"生産報告作成済","initial":true,"terminal":false,"displayOrder":10},
+      {"code":"COMPLETED","name":"完了","initial":false,"terminal":true,"displayOrder":20}
+    ],
+    "transitions": [
+      {"code":"COMPLETE","name":"業務完了","from":"REPORT_CREATED","to":"COMPLETED","handlerKey":"COMPLETE_PRODUCTION_REPORT"}
+    ]
+  }
+,
+  {
+    "businessType":"JOURNAL", "workflowCode":"JOURNAL_APPROVAL", "name":"仕訳承認・転記", "version":1,
+    "nodes":[
+      {"code":"DRAFT","name":"下書き","initial":true,"terminal":false,"displayOrder":10},
+      {"code":"SUBMITTED","name":"承認待ち","initial":false,"terminal":false,"displayOrder":20},
+      {"code":"APPROVED","name":"承認済み","initial":false,"terminal":false,"displayOrder":30},
+      {"code":"POSTED","name":"転記済み","initial":false,"terminal":true,"displayOrder":40}
+    ],
+    "transitions":[
+      {"code":"SUBMIT","name":"申請","from":"DRAFT","to":"SUBMITTED","handlerKey":"JOURNAL_APPROVAL_SYNC"},
+      {"code":"APPROVE","name":"承認","from":"SUBMITTED","to":"APPROVED","handlerKey":"JOURNAL_APPROVAL_SYNC"},
+      {"code":"REJECT","name":"差戻し","from":"SUBMITTED","to":"DRAFT","handlerKey":"JOURNAL_APPROVAL_SYNC"},
+      {"code":"WITHDRAW","name":"取下げ","from":"SUBMITTED","to":"DRAFT","handlerKey":"JOURNAL_APPROVAL_SYNC"},
+      {"code":"EDIT","name":"編集・承認解除","from":"APPROVED","to":"DRAFT","handlerKey":"JOURNAL_APPROVAL_SYNC"},
+      {"code":"POST","name":"転記","from":"APPROVED","to":"POSTED","handlerKey":"JOURNAL_APPROVAL_SYNC"}
+    ]
+  }
+]

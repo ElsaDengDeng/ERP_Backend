@@ -1,0 +1,174 @@
+ログイン認証・共通権限チェック
+============================
+
+1. 認証方式
+ユーザーコード+パスワードによるローカル認証と、サーバ側のHTTPセッションを使用する。
+Spring Securityのログイン/ログアウト/セッション固定攻撃対策/CSRF保護を使用する。
+既存のM_AppUserは本人識別、M_Role/M_Permission/R_RolePermission/R_UserRoleAssignment/
+M_DataScope/V_AuthorizationGrantは認可に使用する。
+ロール名やユーザー名がADMINであることだけでは権限を許可しない。
+外部認証のM_UserIdentityとは分離し、追加のM_UserCredentialにBCryptハッシュを保存する。
+M_UserIdentityの架空サンプルがActive=0でも、ローカル認証情報が有効ならログインできる。
+
+セッションに保存するのはユーザーID・コード・表示名・セッション世代だけ。
+パスワード/ハッシュはセッションとAPI応答に含めない。
+ユーザー停止、ローカル認証停止、パスワード変更、ロック状態をリクエストごとに再確認する。
+権限と有効期間も毎回DBから取得するため、ロール/権限取消に再ログインは不要。
+連続5回の失敗で15分間ロックし、成功時は失敗回数をリセットする。
+ユーザー不在・停止・ロック・パスワード不一致は同じ401メッセージにする。
+同時ログインの失敗回数はSQL Serverの更新ロックとトランザクションで保護する。
+
+2. DBの準備（DBフォルダの共通権限管理SQL配下）
+  1) Authorization_Create.sql（共通テーブルが未作成の場合のみ）
+  2) Authorization_Admin_User_Sample_Insert.sql（サンプルユーザーが未登録の場合のみ）
+  3) Authorization_LocalCredential_Create.sql（ローカル認証情報テーブル）
+  4) Authorization_PurchaseOrder_Scope_Migration.sql（既存発注の認可対象列追加）
+各ファイルを実行先DBを選択した独立接続で実行する。既存オブジェクトがあれば停止する。
+バックエンドはDDLを自動実行しない。本作業では実際の業務DBへSQLを適用していない。
+
+M_UserCredential:
+  AppUser_ID PK/FK -> M_AppUser、PasswordHash VARCHAR(60)、Active
+  FailedLoginCount、LockedUntil、SessionVersion、監査列、VersionNo ROWVERSION
+  パスワード/Active変更時のトリガーでSessionVersionを更新し、既存セッションを失効する。
+  パスワード変更時は新しいBCryptハッシュを設定し、FailedLoginCount=0/LockedUntil=NULLも設定する。
+  平文パスワードをSQLや設定ファイルへ保存しない。
+
+発注への追加列:
+  Company_ID -> M_Company、(Company_ID,Department_ID) -> M_Department
+  OwnerUser_ID -> M_AppUser
+既存データは自動移行しない。管理された移行で各伝票の会社・部門・所有者を設定する。
+Company_IDがNULLの伝票は全会社権限でも認可しない。部門NULLは部門限定権限に一致しない。
+所有者NULLは本人限定権限に一致しない。無効会社・無効部門も拒否する。
+サンプル会社には発注データを登録していないため、一般ユーザーの一覧は初期状態では空。
+
+3. サンプルの初回パスワード設定
+DEMO_ADMIN/DEMO_USERを先に登録し、起動プロセスへ次の環境変数を設定する。
+  ERP_SAMPLE_ADMIN_PASSWORD
+  ERP_SAMPLE_USER_PASSWORD
+値は各12文字以上、UTF-8で72バイト以下、2名で異なるパスワードを使用する。
+固定の初期パスワードはない。環境変数の値をログ/コマンド履歴へ出力しない。
+
+初回のみ通常のバックエンド起動に次の引数を付ける:
+  --erp.security.bootstrap-sample-credentials=true
+例: mvn spring-boot:run "-Dspring-boot.run.arguments=--erp.security.bootstrap-sample-credentials=true"
+
+SampleCredentialBootstrapが両ユーザーのハッシュを同一トランザクションで登録する。
+どちらかが既に登録済み、ユーザー不在/停止、入力不備なら上書きせず失敗する。
+完了後は起動引数と2つの環境変数を解除する。この機能は既定では無効。
+権限の付与/昇格はこの初期化処理では行わない。
+HTTPS環境ではERP_SESSION_COOKIE_SECURE=trueを設定する。
+
+4. API
+GET /api/auth/csrf
+  未ログインでも取得可能。戻り値 {"headerName":"X-CSRF-TOKEN","token":"..."}。
+  応答のセッションCookieを以降のリクエストで引き継ぐ。
+POST /api/auth/login
+  Content-Type: application/x-www-form-urlencoded
+  本文: username=DEMO_ADMIN&password=<設定したパスワード>
+  csrfで返されたヘッダー名/トークンを付ける。JSON本文ではない。
+  成功200 {"authenticated":true}。不一致401。CSRFなし/不正は403。
+GET /api/auth/me
+  現在のuserId/userCode/displayName。未ログイン401。
+GET /api/auth/permissions
+  現在有効な操作権限と範囲。UIの表示制御に使用可能。バックエンド判定は別途必須。
+GET /api/admin/users
+  app_user/manageのSYSTEM権限が必要。最大100件のユーザー識別/有効状態を返す。
+  一般ユーザーは403。ハッシュ/認証世代は返さない。
+POST /api/auth/logout
+  CSRF必須。セッションとCookieを破棄し204。
+
+ログイン/ログアウト成功時はCSRFトークンが更新されるため、次の変更操作前に再取得する。
+同一オリジンを前提とする。フロントエンドからはCookieを送信する。
+クロスオリジンの一括許可やCSRFの無効化は設定していない。
+ログイン前の保護APIは401、権限不足/未対応APIは403、ログアウトはPOSTのみ。
+
+5. 発注・ワークフローの適用範囲
+GET /api/purchase-orders
+  purchase_order/readを会社・部門・所有者でSQL絞込みし、絞込み後に件数/ページを計算する。
+  EXISTSを使い複数割当でも一覧や件数を重複させない。ページサイズ上限100。
+GET /api/purchase-orders/{id}
+  対象伝票の保存済み会社・部門・所有者でreadを判定する。
+POST /api/purchase-orders
+  JSONにcompanyId（必須）/departmentId（任意）を追加。
+  createを判定し、所有者は認証ユーザーから設定。操作者のHTTP本文指定は使用しない。
+POST /api/purchase-orders/{id}/approve
+  対象伝票をロックしてapproveを判定する。操作者は認証ユーザーから取得する。
+GET /api/workflows/runtime
+  PURCHASE_ORDERのみ、対象発注のreadを判定する。
+POST /api/workflows/{instanceId}/actions/{actionCode}
+  PURCHASE_ORDERのAPPROVE_ORDERのみ、対象発注のapproveを判定する。
+  本文/呼出パラメータの操作者は信用せず、認証ユーザーで上書きする。
+
+対応表がない業務API/ワークフロー遷移は、ログイン後も管理者を含めて拒否する。
+案件・見積・加工指示・納品・ダッシュボード・メタデータ・仕訳APIは今回未接続。
+これらを再公開するには対象データの会社帰属と操作権限の対応を実装する。
+内部の旧発注作成経路は会社未指定のままでは認可されない。
+共通マスタの会社分離、自己承認禁止/金額限度/承認担当などの追加業務規則、
+管理用の更新API、パスワード再設定画面、外部IdPのログインは今回の対象外。
+
+6. 検証と既存の制約
+既存のaccounting/journal/application/JournalService.javaにはDTOの未解決参照等があり、
+変更前から通常の全体コンパイルが失敗する。今回この未完成モジュールは変更していない。
+認証・発注・Workflowを含む実際のソースを、その仕訳モジュールから分離して検証する:
+  mvn -f validation/security/pom.xml test
+この検証用POMは本番の全体ビルド成功を意味しない。バックエンド全体の起動には既存エラーの解消が必要。
+
+テストは認証・HTTPセッション/CSRF/401/403・権限取消・会社/部門/本人範囲・一覧件数・
+ワークフロー迂回防止を確認する。DB条件はH2で実際のビュー定義を読み込んで検証する。
+SQL Server固有のロック、トリガー、DDLの実行・実DBログインは別途SQL Server環境で確認が必要。
+実施結果: 分離ビルドで本番ソース155件をコンパイルし、認証関連テスト30件が全件成功。
+追加DDL2件と動的CREATE TRIGGERはScriptDomのSQL Server 2016構文検査でエラー0件。
+
+7. フロントエンドと管理者の権限割当（追加）
+ERP_Frontend/AUTHENTICATION.txtに画面・接続・操作方法を記載する。
+Angularの/login、/home、/admin/permissionsを追加し、セッション復元・CSRF・401遷移を実装。
+管理画面にはrole_assignment/manageのSYSTEM権限が必要。DEMO_ADMINにはサンプルSQLで付与済み。
+ユーザーコードにADMINが含まれることや、単にログイン済みであることでは許可しない。
+
+追加SQL: DB/共通権限管理SQL/Authorization_Assignment_Audit_Create.sql
+  T_AuthorizationAssignmentAuditと更新/削除を拒否するトリガーを作成する。
+  新しいバックエンドを使用する前に適用する。DDLの自動実行は行わない。
+
+管理API（各メソッド内で共通管理権限を確認）:
+  GET  /api/admin/access/users?q=名前またはコード（最大100件）
+  GET  /api/admin/access/options（有効なロール・データ範囲の候補）
+  GET  /api/admin/access/users/{userId}/assignments（取消済みを含む割当）
+  POST /api/admin/access/users/{userId}/assignments
+       {roleId,scopeId,validFrom,validTo}。成功201。
+  POST /api/admin/access/users/{userId}/assignments/{assignmentId}/revoke
+       {version: Base64のROWVERSION}。成功204、同時更新/取消済みは409。
+
+新規割当は有効なユーザー/ロール/範囲と、少なくとも一つの対応する有効な操作権限を確認する。
+同一ユーザー・ロール・範囲の有効期間が重複する場合は409。隣接する期間は許可する。
+自身への割当・取消は禁止。SYSTEM管理者が他ユーザーへSYSTEM管理権限を委任することは許可する。
+範囲のないロールや無効な会社/部門は付与できない。ロールの権限と範囲は割当ごとに判定する。
+変更と監査履歴は同一トランザクションで保存し、監査失敗時は変更もロールバックする。
+監査には操作者・対象者・割当・ロール・範囲・有効期間・変更後の有効状態・日時を残す。
+本機能はロール割当の管理。新規アカウント/パスワード/ロール定義の管理APIは追加していない。
+
+製品発注のフロントエンド表示に必要なPURCHASE_ORDER_LIST/DETAILのレイアウトAPIを、
+purchase_order/readの機能権限がある場合だけ公開した。その他のレイアウトAPIの制限は継続する。
+
+追加後の検証結果:
+  ERP_Frontendで本番ビルド成功、フロントエンド全47テスト成功。
+  分離ビルドで認証・権限関連40テスト成功（一般ユーザーの管理API拒否、CSRF、監査失敗時のロールバックを含む）。
+  追加の監査DDL/トリガーはSQL Server 2016向けScriptDom構文検査でエラー0件。
+  全体ビルドは既存JournalServiceのEntity/DTOとの不整合で引き続き失敗する。
+  実SQL Serverへ適用していないため、実DBとフロントエンドをつないだ動作確認は未実施。
+
+8. DEMO_ADMINの全既存業務アクセス（追加）
+Authorization_DemoAdmin_Business_Grant.sqlで、全社の業務用ロールを別途登録する。
+詳細はDB/共通権限管理SQL/Authorization_DemoAdmin_Business_README.txtを参照。
+同一ロール割当のALL_COMPANIESとlegacy_data/access、および個別操作権限を必須とする。
+会社帰属未移行の既存APIと仕訳にこの判定を接続し、一般ユーザーの発注範囲は変更しない。
+このロールにより会社未設定の旧データも管理者が扱える。名前による特権判定ではない。
+バックエンド全体のコンパイルは現行ソースで成功。上記の古い仕訳コンパイル制約は解消済み。
+会計の承認Workflow未接続など、既存の業務ルール/準備中画面はそのまま保持する。
+既存の仕訳画面はJOURNAL_ROUTESへ接続し、API参照パス・行別選択肢・入力候補APIを補完した。
+入力候補はjournal/readの全社業務権限が必要。口座番号は返さない。
+SqlJournalLedgerの読取SQLの誤ったdtoスキーマ参照を既存dboテーブルへ修正した。
+実施結果: ERP_Online_TESTへ監査テーブル/発注範囲列を追加し、DEMO_ADMINへ業務31権限を登録。
+DEMO_USERは会社限定の発注参照1権限を維持。登録SQLはSQL Server上でロールバック検証後に適用した。
+バックエンド全体コンパイルと認証/業務権限関連49テスト成功。
+仕訳画面を含むステージング88テスト成功。実ERP_Frontendの本番ビルドと60テストも成功。
+実パスワードを使ったログイン確認は行っていない。反映後は初回登録フラグなしで通常起動する。

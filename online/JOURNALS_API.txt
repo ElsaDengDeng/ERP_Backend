@@ -1,0 +1,43 @@
+仕訳画面とBackend API
+===================
+
+画面: /accounting/journals/list（一覧）、/accounting/journals/new（入力）、
+      /accounting/journals/{journalId}（詳細）
+API:  /api/accounting/journals
+Frontendのproxy.conf.jsonで /api/** を http://localhost:8080 に転送する。
+ログインセッションと更新時のCSRFトークンは既存authInterceptorを使用する。
+
+一覧: GET ?page=0&size=20
+詳細: GET /{id}
+入力候補: GET /options?documentDate=YYYY-MM-DD
+下書き登録: POST （Draft）
+下書き更新: PUT /{id} （expectedVersion, draft, reason, traceId）
+検証・申請・承認等: POST /{id}/simulate, submit, approve, reject, withdraw
+転記要求: POST /{id}/post、結果確認: GET /events/{eventId}
+再試行: POST /events/{eventId}/retry
+反対仕訳: POST /{id}/reverse、GET/PUT /{id}/reversal
+
+金額は画面内で文字列とBigIntで扱い、Backendのdecimal値をNumberに丸めない。
+更新には取得済みのROWVERSIONを渡す。競合はHTTP 409となり再取得が必要。
+業務エラーはstatus/code/messageを返し、画面にmessageを表示する。
+通信失敗・競合時に更新リクエストを自動再送しない。
+
+重要な現在の制約
+JournalApprovalWorkflowの実連携は未設定。CREATE/EDITもこの連携を呼ぶため、
+下書き登録・更新を含む該当操作はWORKFLOW_NOT_CONFIGURED（HTTP 503）で
+ロールバックされる。API接続だけでは保存・承認・転記が利用可能にはならない。
+既存承認エンジンとの版管理を伴う連携実装が別途必要。
+権限チェック、承認済み版の照合、監査処理は維持している。
+
+起動確認
+Backendは初回認証情報登録オプションを外して通常起動する。
+--erp.security.bootstrap-sample-credentials=true を付けたままだと、
+登録済み認証情報の上書きを拒否して起動が停止する。
+Frontend/Backend再起動後にDEMO_ADMINでログインし、仕訳一覧を開く。
+
+検証
+Frontend: ng build、ng test --watch=false。
+Backend: JournalExceptionHandlerTest。
+ローカルSQL Server読取確認（認証情報や仕訳を変更しない）:
+  mvn -Dtest=JournalReadDatabaseTest -Derp.journal.database-test=true test
+明示指定しない通常テストではDB接続テストをスキップする。
